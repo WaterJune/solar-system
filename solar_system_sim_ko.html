@@ -1,0 +1,385 @@
+
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>태양계 미니 시뮬레이션 (2D)</title>
+<style>
+  html, body { height: 100%; margin: 0; background: radial-gradient(ellipse at center, #0b1020 0%, #060913 60%, #04060c 100%); }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  .hud {
+    position: fixed; left: 12px; top: 12px; z-index: 10;
+    background: rgba(255,255,255,0.92); color:#111; padding:10px 12px;
+    border-radius: 12px; font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Apple SD Gothic Neo", "Noto Sans KR";
+    box-shadow: 0 4px 16px rgba(0,0,0,0.22); max-width: 86vw;
+  }
+  .hud h1 { font-size: 16px; margin: 0 0 6px 0; font-weight: 800; }
+  .hud .row { font-size: 13px; margin: 6px 0; display:flex; align-items:center; gap: 8px; flex-wrap: wrap; }
+  .hud label { font-size: 12px; color:#333; }
+  .hud input[type="range"] { width: 160px; }
+  .hud .btn { display:inline-block; padding:2px 8px; border:1px solid #bbb; border-radius:6px; cursor:pointer; background:#f5f5f5; }
+  .hud .btn:hover { background:#eee; }
+  .hud select { padding:2px 6px; }
+  .note {
+    position: fixed; right: 12px; bottom: 12px; z-index: 10;
+    background: rgba(255,255,255,0.9); color:#111; padding:8px 10px; border-radius: 8px; font-size: 12px;
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Apple SD Gothic Neo", "Noto Sans KR";
+    max-width: 46ch; line-height: 1.35;
+  }
+  .legend {
+    position: fixed; right: 12px; top: 12px; z-index: 10;
+    color: #c9d1ff; font-size: 12px; font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Apple SD Gothic Neo", "Noto Sans KR";
+    opacity: 0.85;
+  }
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+
+<div class="hud">
+  <h1>태양계 미니 시뮬레이션</h1>
+  <div class="row">
+    <label>시간 배속(지구일/초)</label>
+    <input id="speed" type="range" min="0.01" max="3650" step="0.01" value="20">
+    <span id="speedVal">20</span>
+    <span class="btn" id="btnPause">일시정지</span>
+    <span class="btn" id="btnReset">리셋</span>
+  </div>
+  <div class="row">
+    <label>따라가기</label>
+    <select id="follow">
+      <option>Sun</option><option>Mercury</option><option>Venus</option><option selected>Earth</option>
+      <option>Mars</option><option>Jupiter</option><option>Saturn</option><option>Uranus</option><option>Neptune</option>
+    </select>
+    <label><input id="toggleOrbits" type="checkbox" checked> 궤도 표시</label>
+    <label><input id="toggleTrails" type="checkbox" checked> 궤적 표시</label>
+    <label><input id="toggleLabels" type="checkbox" checked> 라벨</label>
+    <label><input id="toggleExaggerate" type="checkbox" checked> 행성 크기 과장</label>
+  </div>
+  <div class="row">
+    <label>휠: 줌 · 드래그: 이동 · 더블클릭: 태양 중심</label>
+    <span>|</span>
+    <label>시간: <span id="timeDays">0</span> 일</label>
+    <span>|</span>
+    <label>스케일: <span id="scaleText"></span> px/AU</label>
+  </div>
+</div>
+
+<div class="legend">참고: 거리/크기/색상은 시각화를 위해 과장되었습니다. (2D, 경사·섭동 무시)</div>
+
+<div class="note">
+  ▶ 팁
+  <ul style="margin:6px 0 0 16px; padding:0;">
+    <li>카메라: 드래그로 이동, 마우스휠로 줌.</li>
+    <li>행성 따라가기: 드롭다운에서 선택.</li>
+    <li>속도: 슬라이더를 크게 올리면 외행성 공전이 보입니다.</li>
+  </ul>
+</div>
+
+<script>
+(() => {
+  const cv = document.getElementById('cv');
+  const ctx = cv.getContext('2d');
+  const DPR = Math.max(1, Math.min(2.5, window.devicePixelRatio || 1));
+  function resize() {
+    cv.width = Math.floor(window.innerWidth * DPR);
+    cv.height = Math.floor(window.innerHeight * DPR);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // ============ Constants ============
+  const AU = 1; // world units in AU
+  const TWO_PI = Math.PI * 2;
+  const bodies = [
+    // values: a(AU), e, period(days), color, displayRadius(px @ scale=1, exaggerated)
+    { name: 'Sun', type: 'star', color: '#ffd65c', a: 0, e: 0, P: Infinity, phase: 0, R_vis: 28, R_true: 14 },
+    { name: 'Mercury', a: 0.387, e: 0.2056, P: 87.969, color: '#bfb8aa', phase: 0.1, R_vis: 6.5, R_true: 2.0 },
+    { name: 'Venus',   a: 0.723, e: 0.0068, P: 224.701, color: '#d9c19a', phase: 1.2, R_vis: 8.5, R_true: 4.8 },
+    { name: 'Earth',   a: 1.000, e: 0.0167, P: 365.256, color: '#5db6ff', phase: 0.0, R_vis: 9.0, R_true: 5.0 },
+    { name: 'Mars',    a: 1.524, e: 0.0934, P: 686.980, color: '#e0704b', phase: 2.5, R_vis: 7.5, R_true: 3.0 },
+    { name: 'Jupiter', a: 5.203, e: 0.0489, P: 4332.59, color: '#e6c89b', phase: 1.3, R_vis: 16.5, R_true: 7.0 },
+    { name: 'Saturn',  a: 9.537, e: 0.0565, P: 10759.22, color: '#f3e0a6', phase: 2.0, R_vis: 15.5, R_true: 6.5 },
+    { name: 'Uranus',  a: 19.191, e: 0.0457, P: 30688.5, color: '#a7e7e7', phase: 3.2, R_vis: 12.5, R_true: 5.5 },
+    { name: 'Neptune', a: 30.068, e: 0.0113, P: 60182, color: '#6dabff', phase: 4.0, R_vis: 12.0, R_true: 5.2 },
+  ];
+
+  // Camera
+  const cam = { x: 0, y: 0, zoom: 16 }; // pixels per AU baseline
+  // Fit Neptune roughly on screen
+  function fitInitialZoom() {
+    const pad = 0.9;
+    const maxA = 30.068 * (1 + 0.015);
+    cam.zoom = Math.min(cv.width/(2*maxA)*pad, cv.height/(2*maxA)*pad);
+  }
+  fitInitialZoom();
+
+  // UI elements
+  const elSpeed = document.getElementById('speed');
+  const elSpeedVal = document.getElementById('speedVal');
+  const elPause = document.getElementById('btnPause');
+  const elReset = document.getElementById('btnReset');
+  const elFollow = document.getElementById('follow');
+  const elOrbits = document.getElementById('toggleOrbits');
+  const elTrails = document.getElementById('toggleTrails');
+  const elLabels = document.getElementById('toggleLabels');
+  const elExag = document.getElementById('toggleExaggerate');
+  const elDays = document.getElementById('timeDays');
+  const elScale = document.getElementById('scaleText');
+
+  // State
+  let paused = false;
+  let tDays = 0; // simulation time in Earth days
+  let trails = new Map(); // name -> [{x,y}, ...]
+  bodies.forEach(b => trails.set(b.name, []));
+
+  function pxPerAU() { return cam.zoom * DPR; }
+  function worldToScreen(x, y) {
+    const s = pxPerAU();
+    return {
+      x: (cv.width/2) + (x - cam.x) * s,
+      y: (cv.height/2) + (y - cam.y) * s
+    };
+  }
+
+  // Mouse pan & zoom
+  let isPanning = false;
+  let panStart = {x:0,y:0};
+  let camStart = {x:0,y:0};
+  cv.addEventListener('mousedown', (e)=>{
+    isPanning = true; panStart = {x: e.clientX, y: e.clientY}; camStart = {x: cam.x, y: cam.y};
+  });
+  window.addEventListener('mousemove', (e)=>{
+    if (!isPanning) return;
+    const dx = (e.clientX - panStart.x) / pxPerAU();
+    const dy = (e.clientY - panStart.y) / pxPerAU();
+    cam.x = camStart.x - dx;
+    cam.y = camStart.y - dy;
+  });
+  window.addEventListener('mouseup', ()=>{ isPanning = false; });
+  cv.addEventListener('wheel', (e)=>{
+    e.preventDefault();
+    const scaleFactor = Math.exp(-e.deltaY * 0.001);
+    const mx = (e.clientX - cv.width/2) / pxPerAU() + cam.x;
+    const my = (e.clientY - cv.height/2) / pxPerAU() + cam.y;
+    cam.zoom = Math.max(0.2, Math.min(200, cam.zoom * scaleFactor));
+    // zoom towards mouse point
+    const mx2 = (e.clientX - cv.width/2) / pxPerAU() + cam.x;
+    const my2 = (e.clientY - cv.height/2) / pxPerAU() + cam.y;
+    cam.x += (mx - mx2);
+    cam.y += (my - my2);
+    updateScaleText();
+  }, { passive: false });
+  cv.addEventListener('dblclick', ()=>{ cam.x = 0; cam.y = 0; });
+  function updateScaleText() {
+    elScale.textContent = (pxPerAU()/DPR).toFixed(1);
+  }
+  updateScaleText();
+
+  // UI events
+  function clamp(v,a,b){ return Math.max(a, Math.min(b, v)); }
+  elSpeed.addEventListener('input', ()=> { elSpeedVal.textContent = Number(elSpeed.value).toFixed(2); });
+  elPause.addEventListener('click', ()=> { paused = !paused; elPause.textContent = paused ? '재생' : '일시정지'; });
+  elReset.addEventListener('click', ()=> { tDays = 0; bodies.forEach(b => trails.set(b.name, [])); });
+  elFollow.addEventListener('change', ()=>{});
+
+  // Kepler solver (M = E - e sinE)
+  function eccentricAnomaly(M, e) {
+    if (e === 0) return M % TWO_PI;
+    let E = M % TWO_PI;
+    for (let i=0;i<5;i++) {
+      const f = E - e*Math.sin(E) - M;
+      const fp = 1 - e*Math.cos(E);
+      E = E - f/fp;
+    }
+    return E;
+  }
+  function trueAnomaly(E, e) {
+    const s = Math.sqrt((1+e)/(1-e));
+    const tanHalf = Math.tan(E/2) * s;
+    let v = 2 * Math.atan(tanHalf);
+    if (v < 0) v += TWO_PI;
+    return v;
+  }
+
+  // Compute world positions (AU) for all planets
+  function computePositions(days) {
+    const out = new Map(); // name -> {x,y,r}
+    bodies.forEach(b => {
+      if (b.type === 'star') { out.set(b.name, {x:0,y:0,r:0}); return; }
+      const n = TWO_PI / b.P; // rad/day
+      const M = (b.phase + n * days) % TWO_PI; // mean anomaly
+      const E = eccentricAnomaly(M, b.e);
+      const v = trueAnomaly(E, b.e);
+      const r = b.a * (1 - b.e * Math.cos(E)); // AU
+      // Place Sun at focus, major axis along +x
+      const x = r * Math.cos(v);
+      const y = r * Math.sin(v);
+      out.set(b.name, {x, y, r});
+    });
+    // Sun
+    out.set('Sun', {x:0,y:0,r:0});
+    return out;
+  }
+
+  // Render
+  function drawStarfield() {
+    // subtle stars
+    const g = ctx.createRadialGradient(cv.width*0.5, cv.height*0.5, 0, cv.width*0.5, cv.height*0.5, Math.max(cv.width, cv.height)*0.75);
+    g.addColorStop(0, 'rgba(20,22,35,0)');
+    g.addColorStop(1, 'rgba(0,0,0,0.6)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0,0,cv.width, cv.height);
+    // random twinkles (deterministic per frame slice)
+    const s = pxPerAU()/DPR;
+    const count = Math.floor(40 + 60 * (cv.width*cv.height/(1200*800)));
+    ctx.save();
+    ctx.globalAlpha = 0.45;
+    ctx.fillStyle = '#cbd5ff';
+    for (let i=0;i<count;i++) {
+      const x = (i*9973 % cv.width);
+      const y = (i*7919 % cv.height);
+      const r = (i%7===0) ? 1.4 : 0.8;
+      ctx.beginPath(); ctx.arc(x, y, r, 0, TWO_PI); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawOrbits() {
+    if (!elOrbits.checked) return;
+    ctx.save();
+    ctx.lineWidth = Math.max(1, 1.5 * DPR);
+    ctx.strokeStyle = 'rgba(200,210,255,0.35)';
+    bodies.forEach(b => {
+      if (b.type === 'star') return;
+      const a = b.a;
+      const e = b.e;
+      const c = a * e;
+      const bsemi = a * Math.sqrt(1 - e*e);
+      // ellipse centered at (-c,0) so that one focus at origin
+      // transform: world->screen
+      const center = worldToScreen(-c, 0);
+      const rx = a * pxPerAU();
+      const ry = bsemi * pxPerAU();
+      ctx.beginPath();
+      ctx.ellipse(center.x, center.y, rx, ry, 0, 0, TWO_PI);
+      ctx.stroke();
+    });
+    ctx.restore();
+  }
+
+  function drawBodies(pos) {
+    // Sun glow
+    const sun = pos.get('Sun');
+    const sunScr = worldToScreen(sun.x, sun.y);
+    const glow = ctx.createRadialGradient(sunScr.x, sunScr.y, 0, sunScr.x, sunScr.y, 140*DPR);
+    glow.addColorStop(0, 'rgba(255,220,120,0.75)');
+    glow.addColorStop(0.5, 'rgba(255,180,60,0.25)');
+    glow.addColorStop(1, 'rgba(255,180,60,0.02)');
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(sunScr.x, sunScr.y, 140*DPR, 0, TWO_PI); ctx.fill();
+
+    // Draw each body
+    for (const b of bodies) {
+      const p = pos.get(b.name);
+      const s = worldToScreen(p.x, p.y);
+      const R = (elExag.checked ? b.R_vis : b.R_true) * DPR;
+      ctx.save();
+      // Planet disk
+      if (b.type === 'star') {
+        ctx.fillStyle = b.color;
+        ctx.beginPath(); ctx.arc(s.x, s.y, (elExag.checked ? 30 : 18)*DPR, 0, TWO_PI); ctx.fill();
+      } else {
+        ctx.fillStyle = b.color;
+        ctx.beginPath(); ctx.arc(s.x, s.y, Math.max(2*DPR, R), 0, TWO_PI); ctx.fill();
+        // Saturn rings (simple)
+        if (b.name === 'Saturn') {
+          ctx.strokeStyle = 'rgba(240,220,170,0.8)';
+          ctx.lineWidth = 2*DPR;
+          ctx.beginPath(); ctx.ellipse(s.x, s.y, R*1.8, R*0.8, 0.4, 0, TWO_PI); ctx.stroke();
+        }
+      }
+      // Label
+      if (elLabels.checked) {
+        ctx.font = `${12*DPR}px system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial`;
+        ctx.fillStyle = 'rgba(240,245,255,0.9)';
+        ctx.textAlign = 'center';
+        ctx.fillText(b.name, s.x, s.y - Math.max(10*DPR, R + 8*DPR));
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawTrails(pos) {
+    if (!elTrails.checked) return;
+    ctx.save();
+    ctx.lineWidth = 1.2 * DPR;
+    bodies.forEach(b => {
+      if (b.type === 'star') return;
+      const arr = trails.get(b.name);
+      if (arr.length < 2) return;
+      const hue = b.color;
+      ctx.strokeStyle = 'rgba(160,180,255,0.35)';
+      ctx.beginPath();
+      ctx.moveTo(arr[0].x, arr[0].y);
+      for (let i=1;i<arr.length;i++) ctx.lineTo(arr[i].x, arr[i].y);
+      ctx.stroke();
+    });
+    ctx.restore();
+  }
+
+  // Camera follow
+  function updateCamera(pos) {
+    const name = elFollow.value;
+    const p = pos.get(name);
+    if (!p) return;
+    // Smooth follow
+    const lerp = 0.08;
+    cam.x = cam.x * (1 - lerp) + p.x * lerp;
+    cam.y = cam.y * (1 - lerp) + p.y * lerp;
+  }
+
+  // Main loop
+  let last = performance.now();
+  function step() {
+    const now = performance.now();
+    const dt = Math.min(0.05, (now - last)/1000);
+    last = now;
+    const speed = parseFloat(elSpeed.value); // days per second
+    if (!paused) tDays += dt * speed;
+
+    const pos = computePositions(tDays);
+    updateCamera(pos);
+
+    // Trails: push screen coords every few frames
+    if (!paused) {
+      bodies.forEach(b => {
+        if (b.type === 'star') return;
+        const p = pos.get(b.name);
+        const s = worldToScreen(p.x, p.y);
+        const arr = trails.get(b.name);
+        arr.push({ x: s.x, y: s.y });
+        if (arr.length > 220) arr.shift();
+      });
+    }
+
+    // Render
+    ctx.setTransform(1,0,0,1,0,0);
+    ctx.clearRect(0,0,cv.width, cv.height);
+    drawStarfield();
+    drawOrbits();
+    drawTrails(pos);
+    drawBodies(pos);
+
+    // HUD small data
+    elDays.textContent = tDays.toFixed(2);
+
+    requestAnimationFrame(step);
+  }
+  requestAnimationFrame(step);
+
+})();
+</script>
+</body>
+</html>
